@@ -70,8 +70,8 @@ final class RestTimer: ObservableObject {
         let wasRunning = endDate != nil
         endDate = nil
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-        if let a = activity {
-            activity = nil
+        activity = nil
+        for a in Activity<RestAttributes>.activities {
             Task { await a.end(nil, dismissalPolicy: .immediate) }
         }
         releaseAudio()
@@ -101,10 +101,11 @@ final class RestTimer: ObservableObject {
         add(String(format: "Sound played %.1fs late (%@)", late, where_))
         endDate = nil
         work = nil
+        // Show 0:00 and stay there until the next timer (or Cancel) removes it.
+        // (Ending it instead would make it leave the Dynamic Island at once.)
         if let a = activity {
-            activity = nil
             let done = ActivityContent(state: RestAttributes.ContentState(endDate: Date(), done: true), staleDate: nil)
-            Task { await a.end(done, dismissalPolicy: .after(Date().addingTimeInterval(8))) }
+            Task { await a.update(done) }
         }
     }
 

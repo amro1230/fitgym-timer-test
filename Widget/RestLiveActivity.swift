@@ -48,7 +48,7 @@ struct Countdown: View {
     let state: RestAttributes.ContentState
     var body: some View {
         if state.done {
-            Text("Go!")
+            Text("0:00").monospacedDigit()
         } else {
             Text(timerInterval: Date()...max(Date(), state.endDate), countsDown: true)
                 .monospacedDigit()
