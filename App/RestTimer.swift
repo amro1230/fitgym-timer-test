@@ -34,6 +34,10 @@ final class RestTimer: ObservableObject {
     @Published var useIsland: Bool = UserDefaults.standard.object(forKey: "island") as? Bool ?? true {
         didSet { UserDefaults.standard.set(useIsland, forKey: "island") }
     }
+    /// Minutes 0:00 stays in the Dynamic Island if no new timer starts
+    @Published var clearAfter: Int = UserDefaults.standard.object(forKey: "clearAfter") as? Int ?? 5 {
+        didSet { UserDefaults.standard.set(clearAfter, forKey: "clearAfter") }
+    }
     @Published var alsoNotify: Bool = UserDefaults.standard.bool(forKey: "notify") {
         didSet { UserDefaults.standard.set(alsoNotify, forKey: "notify") }
     }
@@ -44,6 +48,26 @@ final class RestTimer: ObservableObject {
     private var work: DispatchWorkItem?
     private var activity: Activity<RestAttributes>?
     private var planned: Date?
+    private var lingerWork: DispatchWorkItem?
+    private var lingering = false   // showing 0:00, waiting for the next set
+
+    init() {
+        // Remove any 0:00 left over from before the app was closed
+        if !Activity<RestAttributes>.activities.isEmpty {
+            endAllActivities()
+            add("Cleared an old 0:00 on app start")
+        }
+        // Swiping the app away while it is still running: try to remove 0:00 first
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.add("App closed: removing Dynamic Island")
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                for a in Activity<RestAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 2)
+        }
+    }
 
     func start(_ seconds: Int) {
         cancel(log: false)
@@ -67,13 +91,14 @@ final class RestTimer: ObservableObject {
     func cancel(log: Bool = true) {
         work?.cancel()
         work = nil
+        lingerWork?.cancel()
+        lingerWork = nil
+        lingering = false
         let wasRunning = endDate != nil
         endDate = nil
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         activity = nil
-        for a in Activity<RestAttributes>.activities {
-            Task { await a.end(nil, dismissalPolicy: .immediate) }
-        }
+        endAllActivities()
         releaseAudio()
         if log && wasRunning { add("Cancelled") }
     }
@@ -101,11 +126,43 @@ final class RestTimer: ObservableObject {
         add(String(format: "Sound played %.1fs late (%@)", late, where_))
         endDate = nil
         work = nil
-        // Show 0:00 and stay there until the next timer (or Cancel) removes it.
-        // (Ending it instead would make it leave the Dynamic Island at once.)
-        if let a = activity {
-            let done = ActivityContent(state: RestAttributes.ContentState(endDate: Date(), done: true), staleDate: nil)
-            Task { await a.update(done) }
+        // Show 0:00 until the next timer starts, or clear it after `clearAfter` minutes.
+        // (Ending it right away would make it leave the Dynamic Island at once.)
+        // The silent sound keeps running meanwhile so the app is awake to clear it.
+        guard let a = activity else { return }
+        let done = ActivityContent(state: RestAttributes.ContentState(endDate: Date(), done: true), staleDate: nil)
+        Task { await a.update(done) }
+        lingering = true
+        let minutes = clearAfter
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.lingering = false
+            self.lingerWork = nil
+            self.activity = nil
+            self.endAllActivities()
+            self.releaseAudio()
+            self.add("0:00 cleared after \(minutes) min (no new timer)")
+        }
+        lingerWork = w
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + .seconds(minutes * 60), execute: w)
+    }
+
+    private func endAllActivities() {
+        for a in Activity<RestAttributes>.activities {
+            Task { await a.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// After the sound: stop lowering your music, but stay awake if 0:00 is showing
+    private func afterSound() {
+        guard endDate == nil else { return }   // a new timer already started
+        if lingering {
+            keepAlive?.stop()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            setSession(duck: false)
+            keepAlive?.play()
+        } else {
+            releaseAudio()
         }
     }
 
@@ -121,7 +178,7 @@ final class RestTimer: ObservableObject {
             u.rate = 0.5
             speech.speak(u)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + length + 0.7) { [weak self] in self?.releaseAudio() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + length + 0.7) { [weak self] in self?.afterSound() }
     }
 
     /// mixWithOthers keeps your music playing; duckOthers lowers it during the sound
@@ -136,7 +193,7 @@ final class RestTimer: ObservableObject {
     }
 
     private func releaseAudio() {
-        guard endDate == nil else { return }   // a new timer is running
+        guard endDate == nil, !lingering else { return }   // a timer is running or 0:00 is showing
         keepAlive?.stop()
         keepAlive = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

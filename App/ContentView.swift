@@ -42,6 +42,13 @@ struct ContentView: View {
 
                 Card(title: "Options") {
                     Toggle("Countdown in Dynamic Island", isOn: $rest.useIsland)
+                    if rest.useIsland {
+                        Text("If you don't start another timer, remove 0:00 after:").font(.subheadline).foregroundColor(.secondary)
+                        Picker("Remove 0:00 after", selection: $rest.clearAfter) {
+                            ForEach([3, 5, 10], id: \.self) { Text("\($0) min").tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     Toggle("Also show a notification", isOn: $rest.alsoNotify)
                         .onChange(of: rest.alsoNotify) { on in if on { rest.requestNotify() } }
                 }
